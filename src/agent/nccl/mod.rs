@@ -58,7 +58,7 @@ mod completion;
 mod fleet_overlap;
 // Pure; its only consumer is gpu-gated, but the tests run everywhere.
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
-mod headline;
+pub(crate) mod headline;
 #[cfg(feature = "gpu")]
 mod local;
 #[cfg(feature = "gpu")]

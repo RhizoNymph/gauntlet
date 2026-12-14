@@ -20,7 +20,7 @@ use super::{TestId, nccl_metric};
 ///   per-rail world's overall headline (worst rail) is
 ///   `bus_gib_per_sec_peak_min_rail`, a distinct name so it never shares a
 ///   metric group with rank-per-node's single-NIC number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(tag = "shape", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SweepSeries {
     #[default]

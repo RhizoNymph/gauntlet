@@ -67,6 +67,9 @@ gauntlet-view               # browse, live-tail, and diff runs in the GUI
 `gauntlet agent` is the node-side mode; the orchestrator invokes it over ssh,
 and you do not normally run it by hand.
 
+For cluster acceptance, [require NCCL coverage](docs/features/required_coverage.md)
+to check the expected host and GPU counts, sweep results and observed transport.
+
 ## Releases
 
 Tagging `vX.Y.Z` builds both `.deb` packages, publishes them to the APT

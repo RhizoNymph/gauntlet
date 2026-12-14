@@ -363,6 +363,22 @@ async fn run_world(
     // host share its launching thread's arrival: a one-host world (run
     // when the intra-node sweep is off) carries no barrier.
     let barrier = barrier.filter(|_| layout.member_count() >= MIN_HOSTS);
+    // Transport events and per-size records carry no rail on the wire.
+    // Bind them to this exact dispatch before merging the event streams.
+    let scoped;
+    let sink = if config.required_coverage.is_some() {
+        scoped = sink.for_world(
+            series,
+            layout
+                .members()
+                .iter()
+                .map(|(host, assignment)| (host.addr().to_owned(), *assignment))
+                .collect(),
+        );
+        &scoped
+    } else {
+        sink
+    };
     let collected = Collected::default();
     let intercept = collected.intercept(lead.addr().to_string(), series.headline());
     let job = NcclJob {

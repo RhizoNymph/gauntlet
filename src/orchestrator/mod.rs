@@ -20,6 +20,7 @@
 mod barrier;
 pub mod bootstrap;
 pub mod collect;
+mod coverage;
 pub mod deploy;
 pub mod derive;
 mod fanout;
@@ -85,7 +86,10 @@ const COUNTER_PASS_TIMEOUT: Duration = Duration::from_secs(60);
 /// are boxed: an `AgentEvent` carrying an inventory dwarfs an error string,
 /// and every message would otherwise pay for the largest variant.
 enum Observation {
+    World(coverage::World),
     Event {
+        repeat: u32,
+        series: Option<crate::proto::SweepSeries>,
         host: String,
         event: Box<AgentEvent>,
     },
@@ -102,13 +106,14 @@ struct ObservationSink {
     tx: mpsc::UnboundedSender<Observation>,
     /// `--repeat` iteration stamped onto every metric that flows through.
     repeat: u32,
+    series: Option<crate::proto::SweepSeries>,
 }
 
 impl ObservationSink {
     fn with_repeat(&self, repeat: u32) -> Self {
         Self {
-            tx: self.tx.clone(),
             repeat,
+            ..self.clone()
         }
     }
 
@@ -119,6 +124,8 @@ impl ObservationSink {
         if self
             .tx
             .send(Observation::Event {
+                repeat: self.repeat,
+                series: self.series,
                 host: host.to_string(),
                 event: Box::new(event),
             })
@@ -207,7 +214,14 @@ pub async fn run(args: RunArgs) -> Result<()> {
     let run_id = report::make_run_id(started_epoch_secs, &host_addrs);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let sink = ObservationSink { tx, repeat: 0 };
+    let sink = ObservationSink {
+        tx,
+        repeat: 0,
+        series: None,
+    };
+    let mut evidence = config
+        .required_coverage
+        .map(|_| coverage::Evidence::default());
     // Snapshots only make sense for the default history directory; an
     // explicit --out is a one-shot destination, not a directory a viewer
     // tails.
@@ -225,7 +239,15 @@ pub async fn run(args: RunArgs) -> Result<()> {
         loop {
             tokio::select! {
                 observation = rx.recv() => match observation {
-                    Some(Observation::Event { host, event }) => {
+                    Some(Observation::World(world)) => {
+                        if let Some(evidence) = &mut evidence {
+                            evidence.start(world);
+                        }
+                    }
+                    Some(Observation::Event { repeat, series, host, event }) => {
+                        if let Some(evidence) = &mut evidence {
+                            evidence.observe(repeat, series, &host, &event);
+                        }
                         collector.ingest(&host, *event);
                         dirty = true;
                     }
@@ -243,7 +265,7 @@ pub async fn run(args: RunArgs) -> Result<()> {
                 }
             }
         }
-        collector.into_observations()
+        (collector.into_observations(), evidence)
     });
 
     let sessions = connect_fleet(&config, &launcher, config.nccl_levels()?, &sink).await;
@@ -335,7 +357,7 @@ pub async fn run(args: RunArgs) -> Result<()> {
     }
 
     drop(sink);
-    let observations = collector.await.context("collector task")?;
+    let (observations, evidence) = collector.await.context("collector task")?;
     let finished_epoch_secs = epoch_secs();
 
     let mut results = report::build(
@@ -349,6 +371,10 @@ pub async fn run(args: RunArgs) -> Result<()> {
     results.debug_build = cfg!(debug_assertions);
     results.run_id = run_id.clone();
     results.launch = Some(launcher.record());
+    if let (Some(policy), Some(evidence)) = (config.required_coverage, evidence) {
+        results.fleet.required_coverage =
+            evidence.check(policy, &config, &plan, args.repeat, &inventories);
+    }
     results.finalize();
     let path = match &args.out {
         Some(path) => {
