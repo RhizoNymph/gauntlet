@@ -2,7 +2,7 @@
 //! (gpu feature only).
 //!
 //! Every collective is issued once per local rank inside one NCCL group.
-//! The per-size loop itself is `agent::sweep::run_plan`, shared with the
+//! The per-size loop itself is `agent::sweep::run_plan_with_warmup`, shared with the
 //! intra-node sweep; `RankBlockCollectives` supplies this level's launch
 //! (grouped, once per local rank) and its timer (global rank 0's stream).
 //! Sweep timing comes from global rank 0 only: the host holding it times
@@ -29,7 +29,8 @@ use super::headline::{fleet_headline, series_opener};
 use super::local::{LocalRanks, PreparedRanks};
 use crate::agent::EventSink;
 use crate::agent::sweep::{
-    self, Collective, SweepCollectives, SweepLevel, SweepPlan, SweepStep, point_records, run_plan,
+    self, Collective, SweepCollectives, SweepLevel, SweepPlan, SweepStep, point_records,
+    run_plan_with_warmup,
 };
 use crate::proto::{AgentEvent, BarrierSpec, SweepSeries};
 
@@ -37,13 +38,14 @@ use crate::proto::{AgentEvent, BarrierSpec, SweepSeries};
 pub(super) struct SweepRun<'a> {
     pub sizes: &'a [u64],
     pub iters_per_size: u32,
+    pub warmup_iters: u32,
     pub barrier: Option<BarrierSpec>,
     pub series: SweepSeries,
 }
 
 /// Untimed iterations before the barrier probe and the fleet overlap
 /// windows, so channel setup and algorithm selection stay out of the
-/// measurement (the sweep's own warmup is `agent::sweep::WARMUP_ITERS`).
+/// measurement (sweeps have their own configurable warmup).
 pub(super) const WARMUP_ITERS: usize = 5;
 
 /// Per-rank payload buffers, one pair per local rank on that rank's stream.
@@ -151,6 +153,7 @@ pub(super) fn run_sweep(
     let SweepRun {
         sizes,
         iters_per_size,
+        warmup_iters,
         barrier,
         series,
     } = run;
@@ -177,13 +180,14 @@ pub(super) fn run_sweep(
         }
     }
     let mut points = Vec::with_capacity(plan.steps().len());
-    run_plan(
+    run_plan_with_warmup(
         &mut RankBlockCollectives {
             ranks,
             buffers: &mut buffers,
         },
         &plan,
         iters_per_size,
+        warmup_iters,
         |point| {
             if emit_sweep {
                 for record in point_records(level, point, world_size) {

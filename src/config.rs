@@ -39,6 +39,10 @@ pub enum ConfigError {
     BadMadK { got: f64 },
     #[error("thresholds.barrier_slowest_frac must be in (0, 1], got {got}")]
     BadBarrierFrac { got: f64 },
+    #[error("tests.nccl_sizes must contain at least one size and each size must be positive")]
+    BadSweepSizes,
+    #[error("tests.nccl_iters_per_size must be positive")]
+    BadSweepIterations,
     #[error("unknown phase name: {name}")]
     UnknownPhase { name: String },
     #[error(
@@ -193,9 +197,11 @@ pub struct TestConfig {
     /// NCCL sweep message sizes in bytes.
     pub nccl_sizes: Vec<u64>,
     pub nccl_iters_per_size: u32,
+    /// Untimed all-reduces at the largest size once per sweep. Zero skips them.
+    pub nccl_warmup_iters: u32,
     /// Network phase: run the intra-node NCCL sweep (all local GPUs of each
     /// node, NVLink/PCIe) before the pairwise and fleet levels. Reuses
-    /// `nccl_sizes` / `nccl_iters_per_size`.
+    /// `nccl_sizes` / `nccl_iters_per_size` / `nccl_warmup_iters`.
     pub nccl_intranode: bool,
     /// World shape of the fleet NCCL sweep (the barrier probe and the
     /// fleet overlap step always run rank-per-GPU).
@@ -240,6 +246,7 @@ impl Default for TestConfig {
             // 1 KiB .. 1 GiB, powers of 4.
             nccl_sizes: (0..=10).map(|i| 1024u64 * 4u64.pow(i)).collect(),
             nccl_iters_per_size: 20,
+            nccl_warmup_iters: crate::proto::default_sweep_warmup_iters(),
             nccl_intranode: true,
             nccl_world: NcclWorldShape::RankPerGpu,
             barrier_iters: 2000,
@@ -428,6 +435,12 @@ impl FleetConfig {
         if !(frac > 0.0 && frac <= 1.0) {
             return Err(ConfigError::BadBarrierFrac { got: frac });
         }
+        if self.tests.nccl_sizes.is_empty() || self.tests.nccl_sizes.contains(&0) {
+            return Err(ConfigError::BadSweepSizes);
+        }
+        if self.tests.nccl_iters_per_size == 0 {
+            return Err(ConfigError::BadSweepIterations);
+        }
         self.nccl_levels()?;
         // `tests.net_steps` is deliberately not resolved here: the CLI may
         // override it, and only a run that selects the network phase needs
@@ -535,11 +548,15 @@ impl FleetConfig {
     /// disabled. Same sizes and iteration count as the fleet sweep, so the
     /// hierarchy levels are directly comparable.
     pub fn intranode_sweep_spec(&self) -> Option<NcclSweepSpec> {
-        let tests = &self.tests;
-        tests.nccl_intranode.then(|| NcclSweepSpec {
-            sizes: tests.nccl_sizes.clone(),
-            iters_per_size: tests.nccl_iters_per_size,
-        })
+        self.tests.nccl_intranode.then(|| self.sweep_spec())
+    }
+
+    pub(crate) fn sweep_spec(&self) -> NcclSweepSpec {
+        NcclSweepSpec {
+            sizes: self.tests.nccl_sizes.clone(),
+            iters_per_size: self.tests.nccl_iters_per_size,
+            warmup_iters: self.tests.nccl_warmup_iters,
+        }
     }
 
     /// The overlap-step parameters, shared verbatim by the node-local

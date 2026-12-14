@@ -18,9 +18,8 @@ use std::time::Instant;
 use crate::agent::nccl::{F32_BYTES, all_gather_bus_gib_per_sec, all_reduce_bus_gib_per_sec};
 use crate::proto::{MetricRecord, Scope, SweepSeries, TestId, Unit, nccl_metric};
 
-/// Untimed full-size all-reduces before the first measured size, so channel
-/// setup and algorithm selection stay out of the sweep.
-pub const WARMUP_ITERS: u32 = 5;
+/// Default untimed full-size all-reduces before the first measured size.
+pub const WARMUP_ITERS: u32 = crate::proto::default_sweep_warmup_iters();
 
 /// The two swept collectives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -196,20 +195,31 @@ impl SweepPoint {
     }
 }
 
-/// Run a plan: `WARMUP_ITERS` full-size all-reduces, then per step
+/// Run with the default sweep warmup.
+pub fn run_plan<C: SweepCollectives>(
+    collectives: &mut C,
+    plan: &SweepPlan,
+    iters_per_size: u32,
+    on_point: impl FnMut(&SweepPoint),
+) -> Result<(), C::Error> {
+    run_plan_with_warmup(collectives, plan, iters_per_size, WARMUP_ITERS, on_point)
+}
+
+/// Run a plan: `warmup_iters` full-size all-reduces, then per step
 /// `iters_per_size` (at least 1) timed launches: a full sync before, the
 /// clock stopped by `wait_timed`, then a full sync so the next step starts
 /// from drained streams.
 /// `on_point` sees each point as soon as it is measured, so emitters can
 /// stream results live. The first collective error aborts the sweep.
-pub fn run_plan<C: SweepCollectives>(
+pub fn run_plan_with_warmup<C: SweepCollectives>(
     collectives: &mut C,
     plan: &SweepPlan,
     iters_per_size: u32,
+    warmup_iters: u32,
     mut on_point: impl FnMut(&SweepPoint),
 ) -> Result<(), C::Error> {
     let warmup = SweepStep::all_reduce(plan.max_elements);
-    for _ in 0..WARMUP_ITERS {
+    for _ in 0..warmup_iters {
         collectives.launch(&warmup)?;
     }
     collectives.sync()?;
@@ -577,6 +587,24 @@ mod tests {
                 .iter()
                 .all(|p| p.per_iter_secs.is_finite() && p.per_iter_secs >= 0.0)
         );
+    }
+
+    #[test]
+    fn custom_warmup_only_launches_untimed_max_size_all_reduces() {
+        let plan = SweepPlan::new(&[128, 64], world(2));
+        for warmup in [0, 9] {
+            let mut recorder = Recorder::default();
+            let mut points = 0;
+            run_plan_with_warmup(&mut recorder, &plan, 2, warmup, |_| points += 1).expect("sweep");
+            let mut expected = vec![Call::Launch(Collective::AllReduce, 32); warmup as usize];
+            expected.push(Call::Sync);
+            for step in plan.steps() {
+                let launch = Call::Launch(step.collective, step.send_elements);
+                expected.extend([Call::Sync, launch, launch, Call::Timed, Call::Sync]);
+            }
+            assert_eq!(recorder.calls, expected);
+            assert_eq!(points, 4);
+        }
     }
 
     #[test]
