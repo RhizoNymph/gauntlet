@@ -90,26 +90,6 @@ pub struct FleetConfig {
     resolved_nccl: OnceLock<NcclLevelEnvs>,
 }
 
-/// Expected homogeneous cluster for an acceptance run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RequiredCoverage {
-    pub hosts: std::num::NonZeroU32,
-    pub gpus_per_host: std::num::NonZeroU32,
-    /// Require observed network selection on each fleet participant.
-    pub transport: Option<RequiredTransport>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RequiredTransport {
-    Ib,
-    Infiniband,
-    Roce,
-    Socket,
-    Plugin,
-}
-
 /// Hosts may be written as a bare address string or a full table.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -666,4 +646,24 @@ impl RunPlan {
     pub fn net_steps(&self) -> Option<&NetSteps> {
         self.net_steps.as_ref()
     }
+}
+
+/// Expected homogeneous cluster for an acceptance run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequiredCoverage {
+    pub hosts: std::num::NonZeroU32,
+    pub gpus_per_host: std::num::NonZeroU32,
+    /// Require observed network selection on each fleet participant.
+    pub transport: Option<RequiredTransport>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequiredTransport {
+    Ib,
+    Infiniband,
+    Roce,
+    Socket,
+    Plugin,
 }
