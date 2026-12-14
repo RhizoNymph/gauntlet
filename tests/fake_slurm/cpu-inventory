@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""Give each fake Slurm node its own hostname and CPU-only PCI topology."""
+
+import json
+import sys
+
+
+def node_inventory(snapshot):
+    # Never hide a GPU the real agent listed or could open. The fake
+    # nvidia-smi and CUDA_VISIBLE_DEVICES must prevent that at the source.
+    if snapshot["gpus"] or snapshot["cuda_visible_gpus"]:
+        raise RuntimeError("GPU leaked into a CPU-only Slurm step")
+    snapshot["hostname"] = sys.argv[1]
+    snapshot["gpu_driver"] = {"state": "no_nvidia_hardware"}
+    return snapshot
+
+
+if sys.argv[2] == "probe":
+    print(json.dumps(node_inventory(json.load(sys.stdin))))
+else:
+    for line in sys.stdin:
+        event = json.loads(line)
+        if event["event"] == "inventory":
+            node_inventory(event["snapshot"])
+            line = json.dumps(event) + "\n"
+        sys.stdout.write(line)
+        sys.stdout.flush()

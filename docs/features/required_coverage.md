@@ -32,11 +32,21 @@ libnccl load probe. Network-only runs use the same probes as sweep dispatch.
 Resolve any inventory violations first. The remaining checks run once the
 expected layout is supported by inventory.
 
+On Slurm, `gpus_per_host` must match **both** the number listed by
+`nvidia-smi` and the CUDA-visible count in the inventory probe. A partial allocation
+with two visible GPUs but eight listed fails for either setting. For a
+full-node acceptance run, request all eight and check the step's device
+visibility first. Leave out `[required_coverage]` for exploratory runs with
+intentionally different counts.
+
 ## Which evidence counts
 
 The policy follows the effective phase and step selection after CLI overrides
 and `nccl_intranode = false`. If neither sweep is selected, coverage is
-unchecked. Use `--net-steps nccl` for a fleet-only check on one-GPU nodes.
+unchecked, even if the policy sets a transport. When only the intra-node
+sweep runs, no fleet transport is required. Omitting `transport` keeps the
+inventory, rank and measurement requirements in force. Use
+`--net-steps nccl` for a fleet-only check on one-GPU nodes.
 A selected sweep that gets skipped counts as missing coverage, including a
 fleet sweep gated because the only host already ran the intra-node sweep.
 Barriers and overlap jobs contribute no sweep evidence.

@@ -68,7 +68,22 @@ printf '%s|%s\n' "$id" "$name" > "$state/steps/$step"
 # POSIX sh gives an asynchronous command /dev/null as stdin *before* its
 # redirections apply, so forward the real stdin through fd 3.
 exec 3<&0
-"$@" <&3 3<&- &
+# Model CPU-only steps after recording the unmodified client environment.
+# Keep the real agent as the cancellable task. Only run and probe emit
+# inventories. Stream their output through a fixture for node-local fields
+# that PATH and CUDA_VISIBLE_DEVICES cannot isolate (PCI sysfs, hostname).
+export CUDA_VISIBLE_DEVICES=""
+reader=""
+case "$4 $5" in
+    "agent probe"|"agent run")
+        fifo="$state/steps/$step.stdout"
+        mkfifo "$fifo" || exit 1
+        "$root/bin/cpu-inventory" "$nodes" "$5" <"$fifo" 3<&- &
+        reader=$!
+        "$@" <&3 3<&- >"$fifo" &
+        ;;
+    *) "$@" <&3 3<&- & ;;
+esac
 task=$!
 exec 3<&-
 printf '%s\n' "$task" > "$state/steps/$step.task"
@@ -82,6 +97,9 @@ while kill -0 "$task" 2>/dev/null; do
     wait "$task"
     rc=$?
 done
+if [ -n "$reader" ]; then
+    wait "$reader" || rc=1
+fi
 if [ "$cancelled" = 1 ]; then
     exit 137
 fi
