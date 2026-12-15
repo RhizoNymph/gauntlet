@@ -8,6 +8,57 @@ Non-scope: intra-node pairwise p2p copies (phase 2, `gpu_p2p`), IB-verbs
 microbenchmarks (post-v1; NCCL measures what training experiences),
 pair-level NCCL sweeps (full fleet + TCP pairwise usually localizes).
 
+## Sampling a new NCCL baseline
+
+For a two-node GPU allocation, save this as `baseline.toml`. Adjust the
+allocation size for the target fleet. With `srun` launch, omitting
+`hosts` selects every allocated node.
+
+```toml
+[launch]
+mode = "srun"
+
+[tests]
+phases = ["inventory", "network"]
+net_steps = ["intranode", "nccl"]
+nccl_sizes = [1024, 65536, 1048576, 16777216, 67108864, 268435456]
+nccl_warmup_iters = 10
+nccl_iters_per_size = 50
+nccl_world = "rank_per_gpu"
+```
+
+```sh
+salloc -N 2 --gpus-per-node=8 --exclusive -t 1:00:00
+# In the allocation shell, with a GPU-enabled gauntlet on PATH
+gauntlet run -c baseline.toml --repeat 3 --out baseline.json
+```
+
+See [Slurm launch](slurm_launch.md) for step requirements. Keep the
+config with the results. Compare runs with the same rank layout, NCCL
+environment and GPU allocation. Change one setting at a time.
+
+- **Sizes** default to 1 KiB through 1 GiB in factors of four. Start with
+  the payloads your workload uses and add points around transitions in
+  bandwidth. Supply a nonempty list of positive byte counts. Each rank
+  needs separate send and receive buffers for the largest size. Both
+  collectives run out of place. Sizes round down to whole f32 elements
+  (minimum one). All-gather uses equal shards, trimming the remainder
+  and skipping sizes smaller than one element per rank.
+- **Warmup** defaults to five untimed all-reduces at the largest size,
+  once before each intra-node or fleet sweep, including each rail and
+  each repeat. All ranks drain before timing starts. There is no separate
+  warmup per size or for all-gather. Increase this count if the first
+  measurements vary with communicator startup. Zero skips warmup and can
+  expose startup costs. Barrier and overlap warmups are independent.
+- **Timed iterations** default to 20 per collective per size. Use a
+  positive count. Each point reports the mean time across those launches.
+  Increase the count for noisy short operations and watch the phase
+  timeout for large transfers. Use `--repeat` to compare separate sweeps.
+
+Protocol v15 carries the warmup count in both sweep requests. Upgrade
+orchestrator and agents together. Older requests decoded by the new
+reader default to five.
+
 ## Step selection (`[tests] net_steps`, `--net-steps`)
 The phase is four independent steps, a typed `NetStep` set
 (`src/net_steps.rs`): `intranode`, `pairwise` (alias `tcp`), `nccl` (the
@@ -139,7 +190,8 @@ shows. The level also calibrates the simulator's intra-node link class.
    not dispatched to (no intra-node level; a missing driver there is not a
    finding for this test).
 2. Task spec: `AgentTaskSpec.nccl_intranode: Option<NcclSweepSpec>`
-   (`config::intranode_sweep_spec`: `nccl_sizes` + `nccl_iters_per_size`,
+   (`config::intranode_sweep_spec`: `nccl_sizes`, `nccl_iters_per_size`,
+   `nccl_warmup_iters`,
    `None` when the toggle is off). The agent's `Phase::Network` arm runs
    the sweep iff it is `Some` (gpu build) or emits Skipped outcomes (no-gpu
    build).
@@ -151,13 +203,13 @@ shows. The level also calibrates the simulator's intra-node link class.
    outcomes on both `nccl_intra_all_reduce` and `nccl_intra_all_gather`.
 4. Agent sweep (`agent/gpu/intranode.rs`): `NodeComm::init` (one context
    per GPU, default streams, `Comm::from_devices` = `ncclCommInitAll`;
-   shared with the overlap phase), then `run_plan` over
+   shared with the overlap phase), then `run_plan_with_warmup` over
    `SweepPlan::new(sizes, world)` through `NodeCollectives`, which issues
    each collective on every rank inside one `ncclGroupStart/End` from a
    single thread and syncs all streams (the clock stops when every local
    rank is done — the default `wait_timed` — unlike the fleet level,
-   which times global rank 0). Same warmup (5 full-size
-   all-reduces), same per-size loop, same all-gather sharding as the fleet
+   which times global rank 0). Same warmup (five full-size
+   all-reduces by default), same per-size loop, same all-gather sharding as the fleet
    sweep.
 5. Emission, `Scope::Node`, per size (streamed as measured):
    `elapsed_us`, `msg_bytes`, `bus_gib_per_sec` under
@@ -583,7 +635,7 @@ Intra-node level and shared sweep loop:
 - `src/agent/sweep.rs` — shared, GPU-independent sweep driver:
   `Collective` (bus factors), `SweepLevel` (level → TestId), `SweepPlan`
   (sizes → steps, all-gather sharding, buffer size), `SweepCollectives`
-  (launch/sync trait), `run_plan` (warmup + per-size timing loop),
+  (launch/sync trait), `run_plan_with_warmup` (warmup + per-size timing loop),
   `point_records` (per-size metric records), `max_elements` (buffer
   sizing rule).
 - `src/agent/intranode.rs` — intra-node gating (`MultiGpuWorld`, `gate`,

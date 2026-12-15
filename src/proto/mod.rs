@@ -109,7 +109,9 @@ pub use series::SweepSeries;
 // orchestrator-derived `gpu_driver` test id rides the wire. GPU tests on a
 // host without a usable GPU record Skipped instead of Failed.
 // Serde-defaulted: older inventories decode with the state unknown.
-pub const PROTO_VERSION: u32 = 14;
+// v15: both NCCL sweep directives carry warmup_iters. A v14 agent
+// would reject the intra-node field or silently ignore the fleet field.
+pub const PROTO_VERSION: u32 = 15;
 
 /// Exit status of an `agent nccl` process that stopped *itself* because
 /// the fleet stopped, not because of a fault on its own host: the fleet
@@ -721,9 +723,14 @@ pub struct GpuTaskSpec {
     pub sdc_check_secs: u64,
 }
 
+/// Pre-v15 agents always ran five untimed full-size all-reduces.
+pub const fn default_sweep_warmup_iters() -> u32 {
+    5
+}
+
 /// Message-size sweep parameters for the node-local (intra-node) NCCL
 /// sweep. The same knobs as the fleet sweep (`tests.nccl_sizes`,
-/// `tests.nccl_iters_per_size`), so the two hierarchy levels measure the
+/// `tests.nccl_iters_per_size`, `tests.nccl_warmup_iters`), so the two hierarchy levels measure the
 /// same sizes with the same iteration counts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -731,6 +738,8 @@ pub struct NcclSweepSpec {
     /// Message sizes in bytes.
     pub sizes: Vec<u64>,
     pub iters_per_size: u32,
+    #[serde(default = "default_sweep_warmup_iters")]
+    pub warmup_iters: u32,
 }
 
 /// Barrier-skew metric names shared by the emitter
@@ -927,6 +936,8 @@ pub enum NcclWorkload {
         /// Message sizes in bytes.
         sizes: Vec<u64>,
         iters_per_size: u32,
+        #[serde(default = "default_sweep_warmup_iters")]
+        warmup_iters: u32,
         #[serde(default)]
         barrier: Option<BarrierSpec>,
         /// Which world shape this sweep's world was laid out in, and so
@@ -1077,6 +1088,7 @@ mod tests {
             workload: NcclWorkload::Sweep {
                 sizes: vec![1024],
                 iters_per_size: 20,
+                warmup_iters: 3,
                 barrier: Some(BarrierSpec {
                     iters: 2000,
                     bytes: 8,

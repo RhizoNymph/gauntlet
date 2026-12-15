@@ -499,6 +499,38 @@ fn intranode_sweep_defaults_on_and_reuses_the_fleet_sweep_knobs() {
 }
 
 #[test]
+fn slurm_sweep_baseline_example_resolves_a_network_run() {
+    let guide = include_str!("../docs/features/phase3_network.md");
+    let (_, example) = guide.split_once("```toml\n").expect("TOML example");
+    let (example, _) = example.split_once("```").expect("end of TOML");
+    let config = parse(example).expect("Slurm baseline");
+    let plan = config.run_plan(&[], &[]).expect("valid run plan");
+    assert!(plan.net_steps().is_some());
+    assert_eq!(config.tests.nccl_warmup_iters, 10);
+    assert_eq!(config.tests.nccl_iters_per_size, 50);
+}
+
+#[test]
+fn sweep_sampling_defaults_and_invalid_settings() {
+    let config = parse(r#"hosts = ["a"]"#).expect("old config");
+    assert_eq!(config.tests.nccl_warmup_iters, 5);
+    assert_eq!(config.tests.nccl_iters_per_size, 20);
+    for setting in [
+        "nccl_warmup_iters = -1",
+        "nccl_warmup_iters = 4294967296",
+        "nccl_iters_per_size = 0",
+        "nccl_sizes = []",
+        "nccl_sizes = [4096, 0]",
+    ] {
+        let error = parse(&format!("hosts = [\"a\"]\n[tests]\n{setting}")).unwrap_err();
+        assert!(
+            error.contains(setting.split_whitespace().next().unwrap()),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn intranode_sweep_toggle_disables_the_spec() {
     let off = parse(
         r#"

@@ -5,6 +5,9 @@ Fleet statistics (median/MAD outliers), absolute thresholds, consistency
 findings, calibration extraction, JSON persistence, terminal rendering,
 exit codes. Non-scope: collecting data (orchestrator), emitting it (agent).
 
+See [NCCL all-reduce efficiency](nccl-efficiency.md) for per-rank peak
+references, unit conversion and repeated sweep results.
+
 ## Data flow
 `Collector::into_observations()` → `report::build(config, observations,
 started, finished)`:

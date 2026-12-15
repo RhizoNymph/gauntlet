@@ -683,6 +683,7 @@ mod tests {
             workload: NcclWorkload::Sweep {
                 sizes: vec![1024],
                 iters_per_size: 1,
+                warmup_iters: 5,
                 barrier: Some(BarrierSpec { iters: 1, bytes: 8 }),
                 series: crate::proto::SweepSeries::RankPerGpu,
             },
@@ -706,6 +707,7 @@ mod tests {
                 workload: NcclWorkload::Sweep {
                     sizes: vec![1024],
                     iters_per_size: 1,
+                    warmup_iters: 5,
                     barrier: None,
                     series,
                 },

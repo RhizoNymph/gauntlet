@@ -6,6 +6,7 @@
 //! second source of truth.
 
 mod consistency;
+pub mod efficiency;
 mod fleet_nccl;
 pub mod gpu_idle;
 pub mod history;
@@ -177,6 +178,9 @@ pub type Aggregates = BTreeMap<String, BTreeMap<String, MetricAggregate>>;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunResults {
     pub schema_version: u32,
+    /// One reference comparison per recorded all-reduce sweep headline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub all_reduce_efficiency: Vec<efficiency::Comparison>,
     /// "<started epoch secs>-<6 hex chars>"; also the history filename stem.
     pub run_id: String,
     pub started_epoch_secs: u64,
@@ -536,6 +540,7 @@ pub fn build(
 
     RunResults {
         schema_version: SCHEMA_VERSION,
+        all_reduce_efficiency: efficiency::compare(config, &observations),
         run_id,
         started_epoch_secs,
         finished_epoch_secs,
@@ -1137,6 +1142,7 @@ pub fn render_table(results: &RunResults, out: &mut dyn Write) -> Result<()> {
     render_sdc(results, out)?;
     gpu_idle::render(results, out)?;
     nccl_nics::render(results, out)?;
+    efficiency::render(&results.all_reduce_efficiency, out)?;
     render_outliers(results, out)?;
     render_jitter(results, out)?;
     render_barrier_stragglers(results, out)?;
