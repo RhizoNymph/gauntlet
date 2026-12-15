@@ -94,9 +94,49 @@ enum Observation {
         event: Box<AgentEvent>,
     },
     Error {
+        repeat: u32,
+        dispatch: coverage::Dispatch,
         host: String,
         error: String,
     },
+}
+
+impl Observation {
+    /// Record the message and report whether the public snapshot changed.
+    fn collect(self, collector: &mut Collector, evidence: Option<&mut coverage::Evidence>) -> bool {
+        match self {
+            Self::World(world) => {
+                if let Some(evidence) = evidence {
+                    evidence.start(world);
+                }
+                false
+            }
+            Self::Event {
+                repeat,
+                series,
+                host,
+                event,
+            } => {
+                if let Some(evidence) = evidence {
+                    evidence.observe(repeat, series, &host, &event);
+                }
+                collector.ingest(&host, *event);
+                true
+            }
+            Self::Error {
+                repeat,
+                dispatch,
+                host,
+                error,
+            } => {
+                if let Some(evidence) = evidence {
+                    evidence.error(repeat, dispatch, &host, &error);
+                }
+                collector.host_error(&host, error);
+                true
+            }
+        }
+    }
 }
 
 /// Cheap, cloneable handle onto the collector channel. Sends never block and
@@ -106,7 +146,7 @@ struct ObservationSink {
     tx: mpsc::UnboundedSender<Observation>,
     /// `--repeat` iteration stamped onto every metric that flows through.
     repeat: u32,
-    series: Option<crate::proto::SweepSeries>,
+    dispatch: coverage::Dispatch,
 }
 
 impl ObservationSink {
@@ -118,6 +158,12 @@ impl ObservationSink {
     }
 
     fn event(&self, host: &str, mut event: AgentEvent) {
+        if self.dispatch != coverage::Dispatch::Other
+            && let AgentEvent::Fatal { message } = event
+        {
+            self.error(host, message);
+            return;
+        }
         if let AgentEvent::Metric { record } = &mut event {
             record.repeat = self.repeat;
         }
@@ -125,7 +171,7 @@ impl ObservationSink {
             .tx
             .send(Observation::Event {
                 repeat: self.repeat,
-                series: self.series,
+                series: self.dispatch.series(),
                 host: host.to_string(),
                 event: Box::new(event),
             })
@@ -144,6 +190,8 @@ impl ObservationSink {
         if self
             .tx
             .send(Observation::Error {
+                repeat: self.repeat,
+                dispatch: self.dispatch,
                 host: host.to_string(),
                 error,
             })
@@ -217,7 +265,7 @@ pub async fn run(args: RunArgs) -> Result<()> {
     let sink = ObservationSink {
         tx,
         repeat: 0,
-        series: None,
+        dispatch: coverage::Dispatch::Other,
     };
     let mut evidence = config
         .required_coverage
@@ -239,21 +287,8 @@ pub async fn run(args: RunArgs) -> Result<()> {
         loop {
             tokio::select! {
                 observation = rx.recv() => match observation {
-                    Some(Observation::World(world)) => {
-                        if let Some(evidence) = &mut evidence {
-                            evidence.start(world);
-                        }
-                    }
-                    Some(Observation::Event { repeat, series, host, event }) => {
-                        if let Some(evidence) = &mut evidence {
-                            evidence.observe(repeat, series, &host, &event);
-                        }
-                        collector.ingest(&host, *event);
-                        dirty = true;
-                    }
-                    Some(Observation::Error { host, error }) => {
-                        collector.host_error(&host, error);
-                        dirty = true;
+                    Some(observation) => {
+                        dirty |= observation.collect(&mut collector, evidence.as_mut());
                     }
                     None => break,
                 },
@@ -749,7 +784,7 @@ async fn network_phase(
     // the TCP barrier.
     let plan = NetworkPhasePlan::new(steps);
     if plan.intranode {
-        intranode::intranode_sweep(config, sessions, inventories, sink).await;
+        intranode::intranode_sweep(config, sessions, inventories, &sink.for_intranode()).await;
     }
     if plan.pairwise {
         pairwise_sweep(config, sessions, sample_pairs, sink).await;

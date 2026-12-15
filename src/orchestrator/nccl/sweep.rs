@@ -381,7 +381,7 @@ async fn run_world(
     // Transport events and per-size records carry no rail on the wire.
     // Bind them to this exact dispatch before merging the event streams.
     let scoped;
-    let sink = if config.required_coverage.is_some() {
+    let sweep_sink = if config.required_coverage.is_some() {
         scoped = sink.for_world(
             series,
             layout
@@ -402,7 +402,7 @@ async fn run_world(
     let failures = drive_fleet_nccl(
         config,
         layout,
-        sink,
+        sweep_sink,
         &step_name(series),
         &job,
         NcclFailureMode::HostError,
@@ -411,6 +411,7 @@ async fn run_world(
     .await;
     let (timings, headlines) = collected.take();
     if barrier.is_some() {
+        // Barrier timing/ownership diagnostics are outside sweep coverage.
         timings.analyze(sink, layout, lead.addr());
     }
     WorldRun::Ran {

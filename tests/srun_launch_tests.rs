@@ -1148,3 +1148,62 @@ async fn an_exec_step_abandoned_by_a_timeout_is_cancelled() {
         slurm.log("cancelled.log")
     );
 }
+
+#[test]
+fn probe_filter_preserves_task_failure_and_rejects_empty_success() {
+    let slurm = FakeSlurm::new("probe-status", &NODES);
+    for (command, expected) in [("exit 42", 42), ("exit 0", 1)] {
+        let mut step = Command::new(slurm.bin().join("srun"));
+        step.args(["--nodelist=node-a", "sh", "-c", command, "agent", "probe"]);
+        let output = output_within(&mut step, Duration::from_secs(10), &slurm);
+        assert_eq!(output.status.code(), Some(expected), "{}", show(&output));
+    }
+}
+
+#[test]
+fn cancelling_before_fifo_writer_starts_reaps_the_reader() {
+    use std::time::Instant;
+    let slurm = FakeSlurm::new("cancel-reader", &NODES);
+    std::fs::write(slurm.root.join("pause-before-writer"), "").unwrap();
+    let mut step = Command::new(slurm.bin().join("srun"))
+        .args(["--nodelist=node-a", "sh", "-c", "exit 0", "agent", "probe"])
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let reader = loop {
+        if let Ok(pid) = slurm.log("reader").trim().parse::<u32>() {
+            break pid;
+        }
+        if Instant::now() >= deadline || step.try_wait().unwrap().is_some() {
+            let _ = step.kill();
+            let _ = step.wait();
+            panic!("reader did not reach the pre-open gate");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // SAFETY: the child process and its reader belong to this fixture.
+    assert_eq!(unsafe { libc::kill(step.id() as i32, libc::SIGTERM) }, 0);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = step.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(137));
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = step.kill();
+            let _ = step.wait();
+            // SAFETY: this is the reader PID reported by the fixture.
+            unsafe {
+                libc::kill(reader as i32, libc::SIGKILL);
+            }
+            panic!("cancellation left the step waiting for its reader");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // SAFETY: signal zero only tests existence.
+    assert_eq!(unsafe { libc::kill(reader as i32, 0) }, -1);
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH)
+    );
+}

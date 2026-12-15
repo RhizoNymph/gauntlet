@@ -19,6 +19,24 @@ use crate::proto::{
 };
 use crate::report::test_display_name;
 
+/// Only errors from a selected sweep's own processes invalidate coverage.
+/// Other events can share the same host and repeat (e.g. a separate barrier).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Dispatch {
+    Other,
+    Intranode,
+    Fleet(SweepSeries),
+}
+
+impl Dispatch {
+    pub(super) fn series(self) -> Option<SweepSeries> {
+        match self {
+            Self::Other | Self::Intranode => None,
+            Self::Fleet(series) => Some(series),
+        }
+    }
+}
+
 pub(super) struct World {
     repeat: u32,
     series: SweepSeries,
@@ -26,6 +44,13 @@ pub(super) struct World {
 }
 
 impl ObservationSink {
+    pub(super) fn for_intranode(&self) -> Self {
+        Self {
+            dispatch: Dispatch::Intranode,
+            ..self.clone()
+        }
+    }
+
     pub(super) fn for_world(
         &self,
         series: SweepSeries,
@@ -37,7 +62,7 @@ impl ObservationSink {
             members,
         }));
         Self {
-            series: Some(series),
+            dispatch: Dispatch::Fleet(series),
             ..self.clone()
         }
     }
@@ -57,6 +82,7 @@ struct Job {
 
 #[derive(Default)]
 struct Samples {
+    errors: Vec<String>,
     metrics: Vec<MetricRecord>,
     transports: Vec<NcclTransportReport>,
     outcomes: Vec<(TestId, TestOutcome)>,
@@ -78,6 +104,15 @@ impl Evidence {
             .hosts
             .entry(host.to_owned())
             .or_default()
+    }
+
+    pub(super) fn error(&mut self, repeat: u32, dispatch: Dispatch, host: &str, error: &str) {
+        if dispatch != Dispatch::Other {
+            let errors = &mut self.samples(repeat, dispatch.series(), host).errors;
+            if !errors.iter().any(|reason| reason == error) {
+                errors.push(error.to_owned());
+            }
+        }
     }
 
     pub(super) fn observe(
@@ -176,14 +211,9 @@ impl Evidence {
             if selected.intranode {
                 for (host, _) in &hosts {
                     let samples = local.and_then(|j| j.hosts.get(host));
-                    check_points(
-                        &mut problems,
-                        &format!("{host} repeat {repeat} intranode"),
-                        None,
-                        gpus,
-                        sizes,
-                        samples,
-                    );
+                    let context = format!("{host} repeat {repeat} intranode");
+                    check_errors(&mut problems, &context, samples);
+                    check_points(&mut problems, &context, None, gpus, sizes, samples);
                 }
             }
             for world in &worlds {
@@ -229,6 +259,7 @@ impl Evidence {
         for (host, assignment) in members {
             let samples = job.hosts.get(host);
             let context = format!("{host} {label}");
+            check_errors(problems, &context, samples);
             if assignment.block().holds_lead() {
                 check_points(problems, &context, Some(series), ranks, sizes, samples);
             }
@@ -259,6 +290,14 @@ impl Evidence {
                     ));
                 }
             }
+        }
+    }
+}
+
+fn check_errors(problems: &mut Vec<String>, context: &str, samples: Option<&Samples>) {
+    if let Some(samples) = samples {
+        for reason in &samples.errors {
+            problems.push(format!("{context} participant failed: {reason}"));
         }
     }
 }

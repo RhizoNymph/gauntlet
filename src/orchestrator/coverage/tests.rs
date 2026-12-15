@@ -311,7 +311,7 @@ fn sink_keeps_transport_attached_to_dispatch_without_changing_wire_reports() {
     let sink = ObservationSink {
         tx,
         repeat: 0,
-        series: None,
+        dispatch: Dispatch::Other,
     };
     let rail = SweepSeries::Rail { rail: 1 };
     let scoped = sink.with_repeat(2).for_world(rail, vec![]);
@@ -334,4 +334,85 @@ fn sink_keeps_transport_attached_to_dispatch_without_changing_wire_reports() {
             ..
         })
     ));
+}
+
+#[test]
+fn late_participant_errors_fail_only_their_dispatch_after_complete_metrics() {
+    use crate::orchestrator::collect::Collector;
+    for (shape, series, label) in [
+        (
+            "rank_per_gpu",
+            Some(SweepSeries::RankPerGpu),
+            "rank-per-gpu",
+        ),
+        (
+            "rank_per_node",
+            Some(SweepSeries::RankPerNode),
+            "rank-per-node",
+        ),
+        ("per_rail", Some(SweepSeries::Rail { rail: 1 }), "rail 1"),
+        ("rank_per_gpu", None, "intranode"),
+    ] {
+        let c = config(shape);
+        let mut e = healthy(&c);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = ObservationSink {
+            tx,
+            repeat: 0,
+            dispatch: Dispatch::Other,
+        }
+        .with_repeat(1);
+        let mut collector = Collector::new();
+        sink.error("b", "independent barrier failure");
+        rx.try_recv().unwrap().collect(&mut collector, Some(&mut e));
+        assert!(check(&c, &e).is_empty());
+
+        let participant = if let Some(series) = series {
+            // Reuse the healthy dispatch's layout, keeping its completed points.
+            let layout = e
+                .jobs
+                .get_mut(&(1, Some(series)))
+                .unwrap()
+                .layouts
+                .pop()
+                .unwrap();
+            let scoped = sink.for_world(series, layout);
+            rx.try_recv().unwrap().collect(&mut collector, Some(&mut e));
+            scoped
+        } else {
+            sink.for_intranode()
+        };
+        participant.error("b", "late exit");
+        if shape == "per_rail" {
+            // A successful first rail can leave a passing summary even
+            // when the final rail failed after the lead sent its headline.
+            for test in SweepSeries::inter_node_tests() {
+                sink.event(
+                    "b",
+                    AgentEvent::Outcome {
+                        test,
+                        scope: Scope::Node,
+                        outcome: TestOutcome::Passed,
+                    },
+                );
+            }
+        }
+        while let Ok(message) = rx.try_recv() {
+            message.collect(&mut collector, Some(&mut e));
+        }
+        let violations = check(&c, &e);
+        assert_eq!(
+            violations,
+            vec![format!("b repeat 1 {label} participant failed: late exit")]
+        );
+        let mut result = report::build(&c, collector.into_observations(), 1, 2);
+        assert_eq!(
+            result.fleet.failed_hosts["b"],
+            ["independent barrier failure", "late exit"]
+        );
+        assert_eq!(report::verdict(&result), Verdict::HostFailures);
+        result.fleet.required_coverage = Some(violations);
+        result.finalize();
+        assert_eq!(result.verdict.unwrap().exit_code(), 3);
+    }
 }

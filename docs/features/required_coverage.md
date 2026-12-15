@@ -49,7 +49,12 @@ inventory, rank and measurement requirements in force. Use
 `--net-steps nccl` for a fleet-only check on one-GPU nodes.
 A selected sweep that gets skipped counts as missing coverage, including a
 fleet sweep gated because the only host already ran the intra-node sweep.
-Barriers and overlap jobs contribute no sweep evidence.
+Separate barriers, barrier timing diagnostics and overlap jobs contribute no
+sweep evidence. Each sweep participant must finish successfully, even after
+the lead emits the last measurement. A barrier sharing the sweep process
+also shares its exit status. A failed shared process invalidates coverage
+because the status alone cannot distinguish sweep, barrier and teardown
+failures. Omit the barrier step to isolate sweep completion.
 
 * Every repeat needs intra-node measurements on every host if selected.
 * For fleet sweeps the actual dispatch must match the full expected rank
