@@ -19,6 +19,8 @@ use crate::remote_dir::RemoteDir;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
+    #[error("efficiency.{field} must be finite and positive, got {got}")]
+    BadPeak { field: &'static str, got: f64 },
     #[error("cannot read {path}: {source}")]
     Io {
         path: PathBuf,
@@ -66,6 +68,8 @@ pub enum ConfigError {
 #[serde(deny_unknown_fields)]
 pub struct FleetConfig {
     #[serde(default)]
+    pub efficiency: EfficiencyConfig,
+    #[serde(default)]
     pub ssh: SshConfig,
     /// May be omitted in srun launch mode: the allocation's nodes are used.
     #[serde(default)]
@@ -85,6 +89,16 @@ pub struct FleetConfig {
     /// `NcclConfig::resolve_levels` accepted.
     #[serde(skip)]
     resolved_nccl: OnceLock<NcclLevelEnvs>,
+}
+
+/// Theoretical peak per direction, in decimal GB/s. Each reference
+/// applies to one rank of the indicated all-reduce world.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EfficiencyConfig {
+    pub nvlink_gb_per_sec: Option<f64>,
+    pub fabric_gb_per_sec: Option<f64>,
+    pub rank_per_gpu_gb_per_sec: Option<f64>,
 }
 
 /// Hosts may be written as a bare address string or a full table.
@@ -413,6 +427,18 @@ impl FleetConfig {
     /// empty host list is acceptable).
     pub fn validate_for(&self, mode: LaunchMode) -> Result<(), ConfigError> {
         self.require_hosts_for(mode)?;
+        for (field, value) in [
+            ("nvlink_gb_per_sec", self.efficiency.nvlink_gb_per_sec),
+            ("fabric_gb_per_sec", self.efficiency.fabric_gb_per_sec),
+            (
+                "rank_per_gpu_gb_per_sec",
+                self.efficiency.rank_per_gpu_gb_per_sec,
+            ),
+        ] {
+            if let Some(got) = value.filter(|v| !v.is_finite() || *v <= 0.0) {
+                return Err(ConfigError::BadPeak { field, got });
+            }
+        }
         let mut seen = std::collections::BTreeSet::new();
         for host in self.hosts() {
             if !seen.insert(host.addr.clone()) {

@@ -6,6 +6,7 @@
 //! second source of truth.
 
 mod consistency;
+pub mod efficiency;
 mod fleet_nccl;
 pub mod gpu_idle;
 pub mod history;
@@ -150,7 +151,8 @@ use consistency::majority;
 // (every host's value) instead of naming an arbitrary majority.
 // Serde-defaulted: pre-v18 documents decode with no driver state and no
 // splits.
-pub const SCHEMA_VERSION: u32 = 18;
+// v19: additive NCCL reporting fields, serde-defaulted for older runs.
+pub const SCHEMA_VERSION: u32 = 19;
 
 /// Metric groups produced by the barrier-skew microbenchmarks; the
 /// slowest-rank flagging rule scans exactly these.
@@ -176,6 +178,9 @@ pub type Aggregates = BTreeMap<String, BTreeMap<String, MetricAggregate>>;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunResults {
     pub schema_version: u32,
+    /// One reference comparison per recorded all-reduce sweep headline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub all_reduce_efficiency: Vec<efficiency::Comparison>,
     /// "<started epoch secs>-<6 hex chars>"; also the history filename stem.
     pub run_id: String,
     pub started_epoch_secs: u64,
@@ -530,6 +535,7 @@ pub fn build(
 
     RunResults {
         schema_version: SCHEMA_VERSION,
+        all_reduce_efficiency: efficiency::compare(config, &observations),
         run_id,
         started_epoch_secs,
         finished_epoch_secs,
@@ -1131,6 +1137,7 @@ pub fn render_table(results: &RunResults, out: &mut dyn Write) -> Result<()> {
     render_sdc(results, out)?;
     gpu_idle::render(results, out)?;
     nccl_nics::render(results, out)?;
+    efficiency::render(&results.all_reduce_efficiency, out)?;
     render_outliers(results, out)?;
     render_jitter(results, out)?;
     render_barrier_stragglers(results, out)?;

@@ -117,6 +117,7 @@ fn epoch_formatting_is_utc_civil_time() {
 fn results(run_id: &str, started: u64) -> RunResults {
     RunResults {
         schema_version: SCHEMA_VERSION,
+        all_reduce_efficiency: Vec::new(),
         run_id: run_id.into(),
         started_epoch_secs: started,
         debug_build: false,

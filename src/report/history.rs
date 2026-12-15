@@ -125,6 +125,7 @@ mod tests {
     fn results(run_id: &str) -> RunResults {
         RunResults {
             schema_version: SCHEMA_VERSION,
+            all_reduce_efficiency: Vec::new(),
             run_id: run_id.into(),
             started_epoch_secs: 1,
             debug_build: false,
