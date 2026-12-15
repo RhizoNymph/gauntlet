@@ -1,6 +1,6 @@
 //! Intra-node NCCL sweep, GPU half: the node-local communicator
 //! (`NodeComm`, shared with the overlap phase) driving the shared sweep
-//! loop (`agent::sweep::run_plan`, shared with the fleet sweep). Gating,
+//! loop (`agent::sweep::run_plan_with_warmup`, shared with the fleet sweep). Gating,
 //! headline selection, and outcomes live in the GPU-independent
 //! `agent::intranode`.
 
@@ -13,7 +13,8 @@ use super::{device_availability, guard};
 use crate::agent::EventSink;
 use crate::agent::intranode::{self, MultiGpuWorld};
 use crate::agent::sweep::{
-    Collective, SweepCollectives, SweepLevel, SweepPlan, SweepStep, point_records, run_plan,
+    Collective, SweepCollectives, SweepLevel, SweepPlan, SweepStep, point_records,
+    run_plan_with_warmup,
 };
 use crate::agent::transport::CaptureWindow;
 use crate::nccl_level::NcclLevel;
@@ -55,12 +56,18 @@ fn execute(sink: &EventSink, spec: &NcclSweepSpec, world: MultiGpuWorld) -> Resu
                 node: &node,
             };
             let mut points = Vec::with_capacity(plan.steps().len());
-            run_plan(&mut collectives, &plan, spec.iters_per_size, |point| {
-                for record in point_records(SweepLevel::IntraNode, point, world.get()) {
-                    sink.metric(record);
-                }
-                points.push(*point);
-            })?;
+            run_plan_with_warmup(
+                &mut collectives,
+                &plan,
+                spec.iters_per_size,
+                spec.warmup_iters,
+                |point| {
+                    for record in point_records(SweepLevel::IntraNode, point, world.get()) {
+                        sink.metric(record);
+                    }
+                    points.push(*point);
+                },
+            )?;
             Ok(points)
         },
     )?;

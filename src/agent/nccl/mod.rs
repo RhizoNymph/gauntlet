@@ -312,6 +312,7 @@ pub mod imp {
                     NcclWorkload::Sweep {
                         sizes,
                         iters_per_size,
+                        warmup_iters,
                         barrier,
                         series,
                     },
@@ -323,6 +324,7 @@ pub mod imp {
                     SweepRun {
                         sizes,
                         iters_per_size: *iters_per_size,
+                        warmup_iters: *warmup_iters,
                         barrier: *barrier,
                         series: *series,
                     },

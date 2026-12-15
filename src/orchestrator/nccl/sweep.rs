@@ -322,6 +322,21 @@ enum WorldRun {
     },
 }
 
+fn sweep_workload(
+    config: &FleetConfig,
+    barrier: Option<BarrierSpec>,
+    series: SweepSeries,
+) -> NcclWorkload {
+    let spec = config.sweep_spec();
+    NcclWorkload::Sweep {
+        sizes: spec.sizes,
+        iters_per_size: spec.iters_per_size,
+        warmup_iters: spec.warmup_iters,
+        barrier,
+        series,
+    }
+}
+
 /// Gate one world, then sweep it. `barrier` rides the sweep's own
 /// communicator when given (rank-per-GPU only). The caller records gate
 /// skips — per world, or summarized per host for the rails.
@@ -366,12 +381,7 @@ async fn run_world(
     let collected = Collected::default();
     let intercept = collected.intercept(lead.addr().to_string(), series.headline());
     let job = NcclJob {
-        workload: NcclWorkload::Sweep {
-            sizes: config.tests.nccl_sizes.clone(),
-            iters_per_size: config.tests.nccl_iters_per_size,
-            barrier,
-            series,
-        },
+        workload: sweep_workload(config, barrier, series),
     };
     let failures = drive_fleet_nccl(
         config,
@@ -488,6 +498,50 @@ impl Collected {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_sweep_levels_carry_the_same_sampling_over_the_wire() {
+        use crate::proto::{AgentTaskSpec, Phase};
+        for warmup in [0, 9] {
+            let config: FleetConfig = toml::from_str(&format!(
+                r#"
+                hosts = ["a", "b"]
+                [tests]
+                nccl_sizes = [8192, 256]
+                nccl_iters_per_size = 7
+                nccl_warmup_iters = {warmup}
+            "#
+            ))
+            .expect("sweep config");
+            config.validate().expect("valid settings");
+            let task = config.task_spec(&[Phase::Network]);
+            let task: AgentTaskSpec =
+                serde_json::from_value(serde_json::to_value(task).unwrap()).unwrap();
+            let local = task.nccl_intranode.expect("intra-node sweep");
+            assert_eq!(local.sizes, [8192, 256]);
+            assert_eq!(local.iters_per_size, 7);
+            assert_eq!(local.warmup_iters, warmup);
+            for series in [
+                SweepSeries::RankPerGpu,
+                SweepSeries::RankPerNode,
+                SweepSeries::Rail { rail: 1 },
+            ] {
+                let job = sweep_workload(&config, None, series);
+                let job: NcclWorkload =
+                    serde_json::from_value(serde_json::to_value(job).unwrap()).unwrap();
+                assert_eq!(
+                    job,
+                    NcclWorkload::Sweep {
+                        sizes: local.sizes.clone(),
+                        iters_per_size: local.iters_per_size,
+                        warmup_iters: local.warmup_iters,
+                        barrier: None,
+                        series,
+                    }
+                );
+            }
+        }
+    }
 
     #[test]
     fn layout_failures_are_skipped_outcomes_naming_the_error() {

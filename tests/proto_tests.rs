@@ -456,6 +456,23 @@ fn consistency_includes_gpu_libs_only_on_gpu_hosts() {
 }
 
 #[test]
+fn older_sweep_requests_keep_five_warmup_iterations() {
+    use gauntlet::proto::{NcclSweepSpec, NcclWorkload};
+    let local: NcclSweepSpec =
+        serde_json::from_str(r#"{"sizes":[256],"iters_per_size":7}"#).unwrap();
+    assert_eq!(local.warmup_iters, 5);
+    let fleet: NcclWorkload =
+        serde_json::from_str(r#"{"kind":"sweep","sizes":[256],"iters_per_size":7}"#).unwrap();
+    assert!(matches!(
+        fleet,
+        NcclWorkload::Sweep {
+            warmup_iters: 5,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn intranode_sweep_spec_rides_the_task_spec() {
     use gauntlet::proto::{AgentTaskSpec, NcclSweepSpec};
     let config: gauntlet::config::FleetConfig =
@@ -464,11 +481,12 @@ fn intranode_sweep_spec_rides_the_task_spec() {
     spec.nccl_intranode = Some(NcclSweepSpec {
         sizes: vec![1024, 1 << 20, 1 << 30],
         iters_per_size: 20,
+        warmup_iters: 2,
     });
     let json = serde_json::to_string(&spec).expect("serialize");
     assert!(
         json.contains(
-            r#""nccl_intranode":{"sizes":[1024,1048576,1073741824],"iters_per_size":20}"#
+            r#""nccl_intranode":{"sizes":[1024,1048576,1073741824],"iters_per_size":20,"warmup_iters":2}"#
         ),
         "{json}"
     );

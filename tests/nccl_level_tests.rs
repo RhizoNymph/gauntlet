@@ -256,6 +256,7 @@ fn every_nccl_call_site_maps_to_one_level() {
     let sweep = NcclWorkload::Sweep {
         sizes: vec![1024],
         iters_per_size: 1,
+        warmup_iters: 5,
         barrier: Some(barrier),
         series: gauntlet::proto::SweepSeries::RankPerGpu,
     };

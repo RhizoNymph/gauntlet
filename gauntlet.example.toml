@@ -67,7 +67,9 @@ net_port_base = 29500
 net_steps = ["intranode", "pairwise", "nccl", "barrier"]
 # NCCL message-size sweeps (network phase). Default sizes: 1 KiB .. 1 GiB.
 # nccl_sizes = [1024, 1048576, 1073741824]
-nccl_iters_per_size = 20
+nccl_iters_per_size = 20      # timed launches per collective per size
+nccl_warmup_iters = 5         # untimed largest-size all-reduces per sweep (0 skips)
+# See docs/features/phase3_network.md for a Slurm sampling example.
 # Intra-node level of the hierarchy: all-reduce + all-gather across every
 # local GPU (single process, NVLink/PCIe), run before the pairwise and fleet
 # levels. Same sizes/iterations as the fleet sweep. Nodes with < 2 GPUs skip.
