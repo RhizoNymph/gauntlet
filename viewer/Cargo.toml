@@ -1,6 +1,6 @@
 [package]
 name = "gauntlet-view"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Native GUI viewer for gauntlet cluster benchmark runs: browse runs, tail live runs, and diff against a baseline."
@@ -21,7 +21,7 @@ clap = { version = "=4.6.5", features = ["derive"] }
 # Results parsing and analysis primitives only; no cudarc/GPU stack. The
 # package is `gauntlet-bench` on crates.io but its lib target is named
 # `gauntlet`, which is what this crate's source refers to.
-gauntlet = { package = "gauntlet-bench", path = "..", version = "0.1.0", default-features = false }
+gauntlet = { package = "gauntlet-bench", path = "..", version = "0.2.0", default-features = false }
 gpui = "=0.2.2"
 serde_json = "=1.0.151"
 
