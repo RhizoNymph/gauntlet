@@ -4,7 +4,7 @@
 # `gauntlet` name, so `use gauntlet::...` and the installed binary are
 # unaffected.
 name = "gauntlet-bench"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Cluster pre-flight benchmark and health check: deploys itself over ssh and runs a phased CPU, DRAM, disk, GPU, network and NCCL suite with fleet-relative outlier detection."
