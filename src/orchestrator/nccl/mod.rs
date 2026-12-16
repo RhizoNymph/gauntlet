@@ -31,7 +31,7 @@ mod layout;
 mod ownership;
 mod rails;
 mod records;
-mod shape;
+pub(super) mod shape;
 mod sweep;
 
 use std::collections::{BTreeMap, BTreeSet};

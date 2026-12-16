@@ -277,6 +277,10 @@ pub struct FleetAnalysis {
     /// evidence in the verdict (`Failures`, see `report::verdict`).
     #[serde(default)]
     pub socket_fallbacks: BTreeMap<String, Vec<nccl_transport::SocketFallback>>,
+    /// Final required NCCL coverage violations. Empty means satisfied,
+    /// absent means unchecked (including older runs and partial snapshots).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_coverage: Option<Vec<String>>,
 }
 
 /// One flagged subject from the barrier-skew slowest-rank tally.
@@ -523,6 +527,7 @@ pub fn build(
         counter_findings: counter_findings(&observations),
         barrier_stragglers: barrier_straggler_flags(&aggregates, &config.thresholds),
         socket_fallbacks: nccl_transport::socket_fallbacks(&observations, nccl_level_env.as_ref()),
+        required_coverage: None,
     };
     let calibration = Calibration {
         rooflines: rooflines(&observations),
@@ -1146,6 +1151,16 @@ pub fn render_table(results: &RunResults, out: &mut dyn Write) -> Result<()> {
     render_violations(results, out)?;
     render_consistency(results, out)?;
     render_failures(results, out)?;
+    if let Some(violations) = &results.fleet.required_coverage {
+        writeln!(
+            out,
+            "required NCCL coverage ({} violations)",
+            violations.len()
+        )?;
+        for violation in violations {
+            writeln!(out, "  - {violation}")?;
+        }
+    }
     render_links(results, out)?;
     Ok(())
 }

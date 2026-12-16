@@ -18,7 +18,7 @@ if [ "$1" = --oneliner ] && [ "$2" = show ] && [ "$3" = node ]; then
         if [ -f "$root/node_addrs" ]; then
             addr=$(awk -v n="$node" '$1 == n { print $2 }' "$root/node_addrs")
         fi
-        line="NodeName=$node Arch=x86_64 CoresPerSocket=8 CPUAlloc=0 CPUEfctv=16 CPUTot=16 CPULoad=0.10 AvailableFeatures=(null) ActiveFeatures=(null) Gres=gpu:2"
+        line="NodeName=$node Arch=x86_64 CoresPerSocket=8 CPUAlloc=0 CPUEfctv=16 CPUTot=16 CPULoad=0.10 AvailableFeatures=(null) ActiveFeatures=(null) Gres=(null)"
         if [ -n "$addr" ]; then
             line="$line NodeAddr=$addr NodeHostName=$node"
         fi

@@ -156,6 +156,7 @@ pub const fn failed_outcome_tier(test: TestId) -> EvidenceTier {
 /// | Failed outcome, hard-tier test (incl. gpu_driver) | hard |
 /// | `fleet.sdc_failures`                   | hard            |
 /// | `fleet.counter_findings`               | hard            |
+/// | `fleet.required_coverage`              | hard            |
 /// | `fleet.socket_fallbacks`               | hard            |
 /// | `fleet.failed_hosts`                   | host failure    |
 /// | Failed outcome, soft-tier test (gpu_idle) | soft         |
@@ -197,7 +198,11 @@ fn has_failed_outcome(results: &RunResults, tier: EvidenceTier) -> bool {
 /// node, not a statistical deviation, and it invalidates every NCCL number
 /// from that communicator.
 fn has_hard_findings(fleet: &FleetAnalysis) -> bool {
-    fleet.sdc_failures.values().any(|found| !found.is_empty())
+    fleet
+        .required_coverage
+        .as_ref()
+        .is_some_and(|v| !v.is_empty())
+        || fleet.sdc_failures.values().any(|found| !found.is_empty())
         || fleet
             .counter_findings
             .values()

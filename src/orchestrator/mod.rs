@@ -20,6 +20,7 @@
 mod barrier;
 pub mod bootstrap;
 pub mod collect;
+mod coverage;
 pub mod deploy;
 pub mod derive;
 mod fanout;
@@ -85,14 +86,57 @@ const COUNTER_PASS_TIMEOUT: Duration = Duration::from_secs(60);
 /// are boxed: an `AgentEvent` carrying an inventory dwarfs an error string,
 /// and every message would otherwise pay for the largest variant.
 enum Observation {
+    World(coverage::World),
     Event {
+        repeat: u32,
+        series: Option<crate::proto::SweepSeries>,
         host: String,
         event: Box<AgentEvent>,
     },
     Error {
+        repeat: u32,
+        dispatch: coverage::Dispatch,
         host: String,
         error: String,
     },
+}
+
+impl Observation {
+    /// Record the message and report whether the public snapshot changed.
+    fn collect(self, collector: &mut Collector, evidence: Option<&mut coverage::Evidence>) -> bool {
+        match self {
+            Self::World(world) => {
+                if let Some(evidence) = evidence {
+                    evidence.start(world);
+                }
+                false
+            }
+            Self::Event {
+                repeat,
+                series,
+                host,
+                event,
+            } => {
+                if let Some(evidence) = evidence {
+                    evidence.observe(repeat, series, &host, &event);
+                }
+                collector.ingest(&host, *event);
+                true
+            }
+            Self::Error {
+                repeat,
+                dispatch,
+                host,
+                error,
+            } => {
+                if let Some(evidence) = evidence {
+                    evidence.error(repeat, dispatch, &host, &error);
+                }
+                collector.host_error(&host, error);
+                true
+            }
+        }
+    }
 }
 
 /// Cheap, cloneable handle onto the collector channel. Sends never block and
@@ -102,23 +146,32 @@ struct ObservationSink {
     tx: mpsc::UnboundedSender<Observation>,
     /// `--repeat` iteration stamped onto every metric that flows through.
     repeat: u32,
+    dispatch: coverage::Dispatch,
 }
 
 impl ObservationSink {
     fn with_repeat(&self, repeat: u32) -> Self {
         Self {
-            tx: self.tx.clone(),
             repeat,
+            ..self.clone()
         }
     }
 
     fn event(&self, host: &str, mut event: AgentEvent) {
+        if self.dispatch != coverage::Dispatch::Other
+            && let AgentEvent::Fatal { message } = event
+        {
+            self.error(host, message);
+            return;
+        }
         if let AgentEvent::Metric { record } = &mut event {
             record.repeat = self.repeat;
         }
         if self
             .tx
             .send(Observation::Event {
+                repeat: self.repeat,
+                series: self.dispatch.series(),
                 host: host.to_string(),
                 event: Box::new(event),
             })
@@ -137,6 +190,8 @@ impl ObservationSink {
         if self
             .tx
             .send(Observation::Error {
+                repeat: self.repeat,
+                dispatch: self.dispatch,
                 host: host.to_string(),
                 error,
             })
@@ -207,7 +262,14 @@ pub async fn run(args: RunArgs) -> Result<()> {
     let run_id = report::make_run_id(started_epoch_secs, &host_addrs);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let sink = ObservationSink { tx, repeat: 0 };
+    let sink = ObservationSink {
+        tx,
+        repeat: 0,
+        dispatch: coverage::Dispatch::Other,
+    };
+    let mut evidence = config
+        .required_coverage
+        .map(|_| coverage::Evidence::default());
     // Snapshots only make sense for the default history directory; an
     // explicit --out is a one-shot destination, not a directory a viewer
     // tails.
@@ -225,13 +287,8 @@ pub async fn run(args: RunArgs) -> Result<()> {
         loop {
             tokio::select! {
                 observation = rx.recv() => match observation {
-                    Some(Observation::Event { host, event }) => {
-                        collector.ingest(&host, *event);
-                        dirty = true;
-                    }
-                    Some(Observation::Error { host, error }) => {
-                        collector.host_error(&host, error);
-                        dirty = true;
+                    Some(observation) => {
+                        dirty |= observation.collect(&mut collector, evidence.as_mut());
                     }
                     None => break,
                 },
@@ -243,7 +300,7 @@ pub async fn run(args: RunArgs) -> Result<()> {
                 }
             }
         }
-        collector.into_observations()
+        (collector.into_observations(), evidence)
     });
 
     let sessions = connect_fleet(&config, &launcher, config.nccl_levels()?, &sink).await;
@@ -335,7 +392,7 @@ pub async fn run(args: RunArgs) -> Result<()> {
     }
 
     drop(sink);
-    let observations = collector.await.context("collector task")?;
+    let (observations, evidence) = collector.await.context("collector task")?;
     let finished_epoch_secs = epoch_secs();
 
     let mut results = report::build(
@@ -349,6 +406,10 @@ pub async fn run(args: RunArgs) -> Result<()> {
     results.debug_build = cfg!(debug_assertions);
     results.run_id = run_id.clone();
     results.launch = Some(launcher.record());
+    if let (Some(policy), Some(evidence)) = (config.required_coverage, evidence) {
+        results.fleet.required_coverage =
+            evidence.check(policy, &config, &plan, args.repeat, &inventories);
+    }
     results.finalize();
     let path = match &args.out {
         Some(path) => {
@@ -723,7 +784,7 @@ async fn network_phase(
     // the TCP barrier.
     let plan = NetworkPhasePlan::new(steps);
     if plan.intranode {
-        intranode::intranode_sweep(config, sessions, inventories, sink).await;
+        intranode::intranode_sweep(config, sessions, inventories, &sink.for_intranode()).await;
     }
     if plan.pairwise {
         pairwise_sweep(config, sessions, sample_pairs, sink).await;

@@ -87,6 +87,9 @@ pub struct FleetConfig {
     pub thresholds: Thresholds,
     #[serde(default)]
     pub nccl: NcclConfig,
+    /// Opt in to acceptance checks over the resolved NCCL sweeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_coverage: Option<RequiredCoverage>,
     /// `nccl` resolved and validated (global env plus every level's
     /// effective env), filled once by `validate` (or on first access).
     /// Private and write-once: the only value it can ever hold is one
@@ -686,4 +689,24 @@ impl RunPlan {
     pub fn net_steps(&self) -> Option<&NetSteps> {
         self.net_steps.as_ref()
     }
+}
+
+/// Expected homogeneous cluster for an acceptance run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequiredCoverage {
+    pub hosts: std::num::NonZeroU32,
+    pub gpus_per_host: std::num::NonZeroU32,
+    /// Require observed network selection on each fleet participant.
+    pub transport: Option<RequiredTransport>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequiredTransport {
+    Ib,
+    Infiniband,
+    Roce,
+    Socket,
+    Plugin,
 }

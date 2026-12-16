@@ -22,7 +22,6 @@ use thiserror::Error;
 
 use super::layout::{GpuSpan, LayoutError, RankLayout};
 use super::records::OutcomeRecord;
-#[cfg(test)]
 use crate::config::NcclWorldShape;
 use crate::proto::{MetricRecord, Scope, SweepSeries, TestId, TestOutcome, Unit, nccl_metric};
 
@@ -73,8 +72,7 @@ pub(crate) fn world_of<M: Clone>(
 /// Every world of `shape` with nothing excluded, in run order — the full
 /// enumeration the unit tests check membership against (the driver walks
 /// the same series one world at a time).
-#[cfg(test)]
-fn shaped_worlds<M: Clone>(
+pub(crate) fn shaped_worlds<M: Clone>(
     shape: NcclWorldShape,
     hosts: &[(M, u32)],
 ) -> Result<Vec<ShapedWorld<M>>, LayoutError> {

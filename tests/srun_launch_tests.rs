@@ -29,7 +29,12 @@ use gauntlet::remote_dir::RemoteDir;
 use gauntlet::report::{RunResults, SCHEMA_VERSION};
 
 const JOB_ID: u64 = 4242;
-const SHIMS: [(&str, &str); 5] = [
+const SHIMS: [(&str, &str); 7] = [
+    // A CPU allocation on a GPU runner still shares its host's PATH and
+    // PCI sysfs. Empty nvidia-smi output keeps real GPUs out of the agent's
+    // visibility checks. Model the fake nodes' PCI state in srun as well.
+    ("nvidia-smi", "#!/bin/sh\nexit 0\n"),
+    ("cpu-inventory", include_str!("fake_slurm/cpu-inventory")),
     ("srun", include_str!("fake_slurm/srun")),
     ("squeue", include_str!("fake_slurm/squeue")),
     ("scancel", include_str!("fake_slurm/scancel")),
@@ -447,7 +452,14 @@ env = {{ NCCL_ALGO = "Ring" }}
             observations.errors,
             show(&output)
         );
-        assert!(observations.inventory.is_some(), "{host}: no inventory");
+        let inventory = observations.inventory.as_ref().expect("missing inventory");
+        assert_eq!(inventory.hostname, *host);
+        assert!(inventory.gpus.is_empty(), "{host} saw real GPUs");
+        assert_eq!(inventory.cuda_visible_gpus.unwrap_or(0), 0);
+        assert_eq!(
+            inventory.gpu_driver,
+            Some(gauntlet::proto::GpuDriverState::NoNvidiaHardware)
+        );
         // The only failures allowed are the overlap tests on a host whose
         // agent could not open a CUDA driver; everything srun carried
         // (inventory, pairwise, barrier) must have worked.
@@ -612,6 +624,67 @@ env = {{ NCCL_ALGO = "Ring" }}
     for step in calls.keys() {
         assert!(!slurm.step_alive(step), "step {step} still running");
     }
+}
+
+/// The same CPU-only nodes have no hard findings when sweeps are
+/// optional. Opting in must fail acceptance even though no NCCL job ran.
+#[test]
+fn required_coverage_rejects_cpu_only_allocation_over_srun() {
+    let slurm = FakeSlurm::new("required-coverage", &NODES);
+    let config = slurm.write_config(&format!(
+        r#"
+[launch]
+mode = "srun"
+
+[launch.srun]
+dir = {}
+
+[tests]
+phases = ["inventory", "network"]
+net_steps = ["pairwise"]
+
+[required_coverage]
+hosts = 3
+gpus_per_host = 2
+"#,
+        toml_string(slurm.node_dir().to_str().expect("utf8"))
+    ));
+    let output = output_within(
+        &mut slurm.gauntlet(&[
+            "run",
+            "--config",
+            config.to_str().expect("utf8"),
+            "--net-steps",
+            "nccl",
+            "--out",
+            "coverage.json",
+        ]),
+        Duration::from_secs(120),
+        &slurm,
+    );
+    assert_eq!(output.status.code(), Some(3), "{}", show(&output));
+    let results: RunResults = serde_json::from_slice(
+        &std::fs::read(slurm.root.join("coverage.json")).expect("final results"),
+    )
+    .expect("json");
+    assert_eq!(results.verdict, Some(gauntlet::report::Verdict::Failures));
+    assert!(results.fleet.failed_hosts.is_empty());
+    let violations = results.fleet.required_coverage.as_ref().expect("coverage");
+    let table = String::from_utf8_lossy(&output.stdout);
+    for host in node_names() {
+        let reason = format!("{host} expected 2 GPUs, inventory lists 0");
+        assert!(
+            violations.iter().any(|v| v.contains(&reason)),
+            "{violations:?}"
+        );
+        assert!(table.contains(&reason), "{table}");
+    }
+    let mut without_policy = results;
+    without_policy.fleet.required_coverage = None;
+    assert_ne!(
+        gauntlet::report::verdict(&without_policy),
+        gauntlet::report::Verdict::Failures
+    );
 }
 
 /// `gauntlet bootstrap` in srun mode: configured hosts are a checked subset
@@ -1073,5 +1146,64 @@ async fn an_exec_step_abandoned_by_a_timeout_is_cancelled() {
         slurm.log("cancelled.log").lines().any(|line| line == step),
         "srun was not told to cancel step {step}: {}",
         slurm.log("cancelled.log")
+    );
+}
+
+#[test]
+fn probe_filter_preserves_task_failure_and_rejects_empty_success() {
+    let slurm = FakeSlurm::new("probe-status", &NODES);
+    for (command, expected) in [("exit 42", 42), ("exit 0", 1)] {
+        let mut step = Command::new(slurm.bin().join("srun"));
+        step.args(["--nodelist=node-a", "sh", "-c", command, "agent", "probe"]);
+        let output = output_within(&mut step, Duration::from_secs(10), &slurm);
+        assert_eq!(output.status.code(), Some(expected), "{}", show(&output));
+    }
+}
+
+#[test]
+fn cancelling_before_fifo_writer_starts_reaps_the_reader() {
+    use std::time::Instant;
+    let slurm = FakeSlurm::new("cancel-reader", &NODES);
+    std::fs::write(slurm.root.join("pause-before-writer"), "").unwrap();
+    let mut step = Command::new(slurm.bin().join("srun"))
+        .args(["--nodelist=node-a", "sh", "-c", "exit 0", "agent", "probe"])
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let reader = loop {
+        if let Ok(pid) = slurm.log("reader").trim().parse::<u32>() {
+            break pid;
+        }
+        if Instant::now() >= deadline || step.try_wait().unwrap().is_some() {
+            let _ = step.kill();
+            let _ = step.wait();
+            panic!("reader did not reach the pre-open gate");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // SAFETY: the child process and its reader belong to this fixture.
+    assert_eq!(unsafe { libc::kill(step.id() as i32, libc::SIGTERM) }, 0);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = step.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(137));
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = step.kill();
+            let _ = step.wait();
+            // SAFETY: this is the reader PID reported by the fixture.
+            unsafe {
+                libc::kill(reader as i32, libc::SIGKILL);
+            }
+            panic!("cancellation left the step waiting for its reader");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // SAFETY: signal zero only tests existence.
+    assert_eq!(unsafe { libc::kill(reader as i32, 0) }, -1);
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH)
     );
 }

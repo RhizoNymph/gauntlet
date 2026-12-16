@@ -68,20 +68,60 @@ printf '%s|%s\n' "$id" "$name" > "$state/steps/$step"
 # POSIX sh gives an asynchronous command /dev/null as stdin *before* its
 # redirections apply, so forward the real stdin through fd 3.
 exec 3<&0
-"$@" <&3 3<&- &
+# Model CPU-only steps after recording the unmodified client environment.
+# Keep the real agent as the cancellable task. Only run and probe emit
+# inventories. Stream their output through a fixture for node-local fields
+# that PATH and CUDA_VISIBLE_DEVICES cannot isolate (PCI sysfs, hostname).
+export CUDA_VISIBLE_DEVICES=""
+reader=""
+task=""
+cancelled=0
+# A TERM can arrive while the reader is still blocked opening the FIFO.
+# Install the trap before forking either child, then check again after
+# assigning each pid in case the signal arrived between fork and assignment.
+stop_children() {
+    if [ -n "$task" ]; then kill -KILL "$task" 2>/dev/null; fi
+    if [ -n "$reader" ]; then kill -KILL "$reader" 2>/dev/null; fi
+}
+trap 'cancelled=1; stop_children; printf "%s\n" "$step" >> "$state/cancelled.log"' TERM
+case "$4 $5" in
+    "agent probe"|"agent run")
+        fifo="$state/steps/$step.stdout"
+        mkfifo "$fifo" || exit 1
+        trap 'unlink "$fifo"' EXIT
+        "$root/bin/cpu-inventory" "$nodes" "$5" <"$fifo" 3<&- &
+        reader=$!
+        # The cancellation test holds the step here until TERM.
+        if [ -f "$root/pause-before-writer" ]; then
+            printf '%s\n' "$reader" > "$state/reader"
+            while [ "$cancelled" = 0 ]; do sleep 0.05; done
+        fi
+        if [ "$cancelled" = 1 ]; then
+            stop_children
+            wait "$reader"
+            exit 137
+        fi
+        "$@" <&3 3<&- >"$fifo" &
+        ;;
+    *) "$@" <&3 3<&- & ;;
+esac
 task=$!
+if [ "$cancelled" = 1 ]; then stop_children; fi
 exec 3<&-
 printf '%s\n' "$task" > "$state/steps/$step.task"
 
-cancelled=0
-trap 'cancelled=1; kill -KILL "$task" 2>/dev/null; printf "%s\n" "$step" >> "$state/cancelled.log"' TERM
-
 wait "$task"
 rc=$?
-while kill -0 "$task" 2>/dev/null; do
-    wait "$task"
-    rc=$?
-done
+if [ "$cancelled" = 1 ]; then wait "$task" 2>/dev/null; fi
+task=""
+if [ -n "$reader" ]; then
+    # scancel can signal the task directly before it opens the FIFO.
+    if [ "$rc" -ge 128 ]; then kill -KILL "$reader" 2>/dev/null; fi
+    wait "$reader"
+    reader_rc=$?
+    if [ "$cancelled" = 1 ]; then wait "$reader" 2>/dev/null; fi
+    if [ "$rc" = 0 ]; then rc=$reader_rc; fi
+fi
 if [ "$cancelled" = 1 ]; then
     exit 137
 fi
